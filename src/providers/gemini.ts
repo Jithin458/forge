@@ -1,9 +1,9 @@
-
 import { GoogleGenAI } from "@google/genai";
 
 import type {
     LLMProvider,
-    GenerateOptions
+    GenerateOptions,
+    GenerateResult
 } from "./types.js";
 
 export class GeminiProvider implements LLMProvider {
@@ -14,6 +14,7 @@ export class GeminiProvider implements LLMProvider {
     private client: GoogleGenAI;
 
     constructor(apiKey: string, model: string) {
+
         this.model = model;
 
         this.client = new GoogleGenAI({
@@ -21,11 +22,9 @@ export class GeminiProvider implements LLMProvider {
         });
     }
 
-    async *stream(
-        options: GenerateOptions
-    ): AsyncGenerator<string> {
+    private formatMessages(options: GenerateOptions) {
 
-        const contents = options.messages.map(message => ({
+        return options.messages.map(message => ({
             role: message.role === "assistant"
                 ? "model"
                 : "user",
@@ -34,11 +33,16 @@ export class GeminiProvider implements LLMProvider {
                 { text: message.content }
             ]
         }));
+    }
+
+    async *stream(
+        options: GenerateOptions
+    ): AsyncGenerator<string> {
 
         const response =
             await this.client.models.generateContentStream({
                 model: this.model,
-                contents,
+                contents: this.formatMessages(options),
                 config: {
                     systemInstruction: options.systemPrompt
                 }
@@ -49,5 +53,47 @@ export class GeminiProvider implements LLMProvider {
                 yield chunk.text;
             }
         }
+    }
+
+    async generate(
+        options: GenerateOptions
+    ): Promise<GenerateResult> {
+
+        const response =
+            await this.client.models.generateContent({
+
+                model: this.model,
+
+                contents: this.formatMessages(options),
+
+                config: {
+                    systemInstruction: options.systemPrompt,
+
+                    tools: options.tools?.length
+                        ? [{
+                            functionDeclarations:
+                                options.tools.map(tool => ({
+                                    name: tool.name,
+                                    description: tool.description,
+                                    parametersJsonSchema:
+                                        tool.parameters
+                                }))
+                        }]
+                        : undefined
+                }
+            });
+
+        return {
+            text: response.text ?? "",
+
+            toolCalls: (response.functionCalls ?? [])
+                .map(call => ({
+                    id: call.id,
+                    name: call.name ?? "",
+                    arguments: call.args ?? {}
+                })),
+
+            continuation: response.candidates?.[0]?.content
+        };
     }
 }
